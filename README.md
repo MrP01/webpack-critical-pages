@@ -7,8 +7,9 @@ Initially designed for project structures using Python's Django Web Framework.
 
 Blends in well with ![webpack5-bundle-tracker](https://pypi.org/project/django-webpack5-loader/).
 
-It needs [Bun](https://bun.sh), as the package consists of TypeScript files. A current headless Chrome comes with
-puppeteer. If `bun install` did not download it, run `bunx puppeteer browsers install chrome-headless-shell`.
+It needs [Bun](https://bun.sh), as the package consists of TypeScript files, and the headless Chrome of puppeteer. Add
+puppeteer to your own `devDependencies`, too. Then `bunx puppeteer browsers install chrome-headless-shell` gets the right
+version, if `bun install` did not download it.
 
 The root and each app have an `entrypoints.json` file with the following structure. Pages without an `exampleUrl` are
 left out:
