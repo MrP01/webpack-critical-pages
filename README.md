@@ -7,7 +7,11 @@ Initially designed for project structures using Python's Django Web Framework.
 
 Blends in well with ![webpack5-bundle-tracker](https://pypi.org/project/django-webpack5-loader/).
 
-For each app, define an `entrypoints.json` file with the following structure:
+It needs [Bun](https://bun.sh), as the package consists of TypeScript files. A current headless Chrome comes with
+puppeteer. If `bun install` did not download it, run `bunx puppeteer browsers install chrome-headless-shell`.
+
+The root and each app have an `entrypoints.json` file with the following structure. Pages without an `exampleUrl` are
+left out:
 
 ```json
 {
@@ -17,76 +21,45 @@ For each app, define an `entrypoints.json` file with the following structure:
   },
   "search": {
     "file": "./pages/search/search.js",
-    "exampleUrl": "/vocabulary/search/?q=friends",
-    "totalEntrypoints": ["main", "vocabulary/search"]
+    "exampleUrl": "/vocabulary/search/?q=friends"
   }
 }
 ```
 
-You may then use this node script for generating the critical css directly in the desired output folder:
+With the website running, this script writes `<entrypoint>.critical.css` for each of them:
 
 ```js
-const criticalPages = require("webpack-critical-pages");
+import { extractCriticalCSS, getCriticalPages } from "webpack-critical-pages";
 
-const BASE = path.dirname(__dirname);
-const APPS = ["app1", "app2", "feedback"];
-const pages = criticalPages.getCriticalPages(BASE, APPS);
-criticalPages.extractCriticalCSS(pages).then(() => {
-  console.log("Finished.");
-});
+const pages = getCriticalPages("/path/to/project", ["app1", "app2", "feedback"]);
+await extractCriticalCSS(
+  pages,
+  "build/bundles", // has a folder per language with the files of webpack
+  "build/critical", // the destination
+  await Bun.file("build/webpack-stats.json").json(), // from webpack-bundle-tracker
+  "en", // for the folder and the URLs, which are <server>/<language><exampleUrl>. Or "", then an exampleUrl can be a full one
+  "http://localhost:8000",
+  { width: 1300, height: 900 }, // options of penthouse
+);
 ```
 
-Retrieve webpack entrypoints from the defined json files like this:
+If a page fails, the others are still written, and then it throws.
 
-```js
-const criticalPages = require("webpack-critical-pages");
-const entrypoints = criticalPages.loadEntrypoints(BASE, ROOT_ENTRYPOINTS, APPS);
-```
+To avoid the old Chrome that penthouse downloads for itself, add `"overrides": { "puppeteer": "^26.3.0" }` to your
+`package.json`.
 
-If you want to use a service worker, this package also provides automatic generation of hashes from fetched page content
-to use in the fantastic workbox plugin for webpack. It will treat the dynamically generated pages as static content.
+[django-webpack-pages](https://pypi.org/project/django-webpack-pages/) puts the critical css into the pages.
 
-```js
-const path = require("path");
-const merge = require("webpack-merge");
-const basePromise = require("./base.config.js");
-const WorkboxPlugin = require("workbox-webpack-plugin");
-const criticalPages = require("webpack-critical-pages");
+## Changes in 0.3
 
-const PAGES_TO_PRECACHE = [
-  "/en/",
-  "/de/",
-  "/en/my-page/",
-];
-
-module.exports = async () => {
-  let base = await basePromise();
-  return merge.merge(base.config, {
-    mode: "development",
-    output: {
-      path: path.resolve("./.dev/bundles"),
-      filename: "[name].js"
-    },
-    module: {
-      rules: [...]
-    },
-    plugins: [
-      new WorkboxPlugin.InjectManifest({
-        swSrc: "./frontend/service-worker.js",
-        swDest: "sw.js",
-        chunks: ["main", "landingpage"],
-        additionalManifestEntries: await criticalPages.fetchPageEntries(PAGES_TO_PRECACHE)
-      })
-    ]
-  });
-}
-```
+- It uses a current Chrome. The one of penthouse ignored `@media (width >= 992px)`, so rules for wide screens got lost.
+- `extractCriticalCSS` throws if a page fails.
+- `loadEntrypoints` and `fetchPageEntries` are gone.
 
 ## Development
 
-To publish, run
-
 ```bash
-yarn build
-yarn publish
+bun test
+bun x tsc -p .
+bun publish
 ```

@@ -1,43 +1,32 @@
+import fs from "node:fs";
+import path from "node:path";
 import penthouse from "penthouse";
-import path from "path";
-import fs from "fs";
-import bent from "bent";
-import crypto, { type BinaryLike } from "crypto";
+import puppeteer from "puppeteer";
 import type { Contents } from "./webpack-bundle-tracker";
 
-const requestBuffer = bent("buffer");
+export type CriticalPage = { entrypoint: string; exampleUrl?: string | null };
 
-export function readJSON(filename: string) {
-  const contents = fs.readFileSync(filename, "utf8");
-  return JSON.parse(contents);
+function readEntries(folder: string): Record<string, { exampleUrl?: string | null }> {
+  return JSON.parse(fs.readFileSync(path.join(folder, "entrypoints.json"), "utf8"));
 }
 
-export function getCriticalPages(base: string, apps: string[]) {
-  const pages = [];
-  const rootEntries = readJSON(path.join(base, "entrypoints.json"));
-  for (const entryName of Object.keys(rootEntries)) {
-    pages.push({
-      entrypoint: entryName,
-      exampleUrl: rootEntries[entryName].exampleUrl,
-    });
-  }
-  for (const app of apps) {
-    const appEntries = readJSON(path.join(base, app, "entrypoints.json"));
-    for (const entryName of Object.keys(appEntries)) {
-      pages.push({
-        entrypoint: app + "/" + entryName,
-        exampleUrl: appEntries[entryName].exampleUrl,
-      });
-    }
-  }
-  return pages;
+/** The pages from the entrypoints.json of the root and of each app. */
+export function getCriticalPages(base: string, apps: string[]): CriticalPage[] {
+  return ["", ...apps].flatMap((app) =>
+    Object.entries(readEntries(path.join(base, app))).map(([name, { exampleUrl }]) => ({
+      entrypoint: app ? `${app}/${name}` : name,
+      exampleUrl,
+    })),
+  );
 }
 
+/**
+ * Writes <destination>/<entrypoint>.critical.css for all pages with an exampleUrl.
+ * Without a language (""), the exampleUrl can also be a full one, for websites with several domains.
+ * If some of them fail, the others are still written before it throws.
+ */
 export async function extractCriticalCSS(
-  criticalPages: {
-    entrypoint: string;
-    exampleUrl: any;
-  }[],
+  criticalPages: CriticalPage[],
   source: string,
   destination: string,
   webpackStats: Contents,
@@ -45,101 +34,55 @@ export async function extractCriticalCSS(
   devServerUrl = "http://localhost:8000",
   penthouseOptions = {},
   concurrency = 4,
-) {
-  const queue = [...criticalPages];
+): Promise<void> {
+  const queue = criticalPages.filter((page) => page.exampleUrl != null);
+  const errors: Error[] = [];
+
   function getEntryPointCSS(entrypoint: string) {
-    let cssString = "";
-    const grps = webpackStats.chunks[entrypoint]!;
-    for (const file of grps) {
-      if (/\.css$/.test(file)) {
-        cssString += fs.readFileSync(
-          path.join(source, language, webpackStats.assets[file]!.path),
-        );
+    const files = webpackStats.chunks[entrypoint];
+    if (!files) throw new Error(`${entrypoint} is not in the webpack stats`);
+    return files
+      .filter((file) => file.endsWith(".css"))
+      .map((file) => fs.readFileSync(path.join(source, language, webpackStats.assets[file]!.path), "utf8"))
+      .join("");
+  }
+
+  // Not the browser of penthouse: its Chrome 80 ignores @media (width >= 992px), so the rules for wide screens got lost
+  const browser = await puppeteer.launch({
+    headless: "shell",
+    args: ["--no-sandbox", "--disable-dev-shm-usage"], // required in containers
+  });
+
+  // A new tab for each page. If penthouse sees the others, it gives the same one to several jobs. Without close(), as
+  // it would also close our browser
+  const newTabs = { pages: async () => [], newPage: () => browser.newPage(), version: () => browser.version() };
+
+  async function work() {
+    for (let page = queue.pop(); page; page = queue.pop()) {
+      const url = new URL(`${language && `/${language}`}${page.exampleUrl}`, devServerUrl).href;
+      const started = Date.now();
+      try {
+        const criticalCss: string = await penthouse({
+          url,
+          cssString: getEntryPointCSS(page.entrypoint),
+          puppeteer: { getBrowser: () => newTabs },
+          ...penthouseOptions,
+        });
+        const target = path.join(destination, `${page.entrypoint}.critical.css`);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, criticalCss);
+        console.log(`\u2713 ${url} (${page.entrypoint}) in ${Date.now() - started}ms \u2192 ${criticalCss.length}b`);
+      } catch (cause) {
+        console.error(`\u2717 ${url} (${page.entrypoint}) failed after ${Date.now() - started}ms:`, cause);
+        errors.push(new Error(`${url} (${page.entrypoint}) failed`, { cause }));
       }
     }
-    return cssString;
-  }
-
-  function startNewJob(): Promise<void> {
-    const page = queue.pop();
-    if (!page) {
-      return Promise.resolve();
-    } else if (page.exampleUrl == null) {
-      return startNewJob();
-    }
-    const url = `${devServerUrl}/${language}${page.exampleUrl}`;
-    console.log(`extracting page ${url} (${page.entrypoint})...`);
-    const started = Date.now();
-    return penthouse({
-      url,
-      cssString: getEntryPointCSS(page.entrypoint),
-      ...penthouseOptions,
-    })
-      .then((criticalCss: string) => {
-        console.log(
-          `\u2713 ${url} in ${Date.now() - started}ms \u2192 ${criticalCss.length}b`,
-        );
-        let target = path.join(destination, page.entrypoint + ".critical.css");
-        let dirname = path.dirname(target);
-        if (!fs.existsSync(dirname)) fs.mkdirSync(dirname, { recursive: true });
-        fs.writeFileSync(target, criticalCss);
-        return startNewJob();
-      })
-      .catch((error: Error) => {
-        console.error(
-          `\u2717 ${url} (${page.entrypoint}) failed after ${Date.now() - started}ms:`,
-          error,
-        );
-        throw error;
-      });
   }
 
   try {
-    await Promise.all(Array.from({ length: concurrency }, startNewJob));
-    console.log("all done!");
-  } catch (reason) {
-    console.error("Error occured", reason);
+    await Promise.all(Array.from({ length: concurrency }, work));
+  } finally {
+    await browser.close();
   }
-}
-
-export function loadEntrypoints(
-  base: string,
-  rootEntryPoints: { [key: string]: string },
-  apps: (string | null)[],
-) {
-  for (let app of apps) {
-    if (app === null) app = "";
-    let appEntries = readJSON(path.join(base, app, "entrypoints.json"));
-    for (let entryName of Object.keys(appEntries)) {
-      let normalized = (app + "/" + entryName).replace(/^\/|\/$/g, "");
-      rootEntryPoints[normalized] =
-        "./" + path.join(app, appEntries[entryName].file);
-    }
-  }
-  return rootEntryPoints;
-}
-
-export async function fetchPageEntries(
-  pagesToPrecache: string[],
-  devServerUrl = "http://localhost:8000",
-) {
-  let extraManifestEntries = [];
-  try {
-    console.log("calculating page hashes from local dev server...");
-    for (let i = 0; i < pagesToPrecache.length; i++) {
-      let pagePath = pagesToPrecache[i];
-      let fullUrl = devServerUrl + pagePath;
-      let response = await requestBuffer(fullUrl);
-      let md5 = crypto.createHash("md5");
-      md5.update(response as BinaryLike);
-      extraManifestEntries.push({
-        url: pagePath,
-        revision: md5.digest("hex"),
-      });
-    }
-    console.log(extraManifestEntries);
-  } catch (e) {
-    console.warn("Could not fetch entries, skipping.", e);
-  }
-  return extraManifestEntries;
+  if (errors.length > 0) throw new AggregateError(errors, `No critical css for ${errors.length} page(s)`);
 }

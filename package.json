@@ -1,6 +1,6 @@
 {
   "name": "webpack-critical-pages",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "description": "Automatically generate critical css for a well-defined paging structure on multiple entrypoints.",
   "author": "Peter Waldert <peter@waldert.at>",
   "license": "MIT",
@@ -11,10 +11,12 @@
     "utility"
   ],
   "main": "src/index.ts",
+  "files": [
+    "src"
+  ],
   "dependencies": {
-    "bent": "^7.3.12",
     "penthouse": "^2.3.3",
-    "@types/bent": "^7.3.8"
+    "puppeteer": "^26.3.0"
   },
   "devDependencies": {
     "@types/bun": "^1.3.14"
