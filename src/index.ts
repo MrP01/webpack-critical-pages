@@ -1,3 +1,4 @@
+/// <reference path="./penthouse.d.ts" />
 import fs from "node:fs";
 import path from "node:path";
 import penthouse from "penthouse";
