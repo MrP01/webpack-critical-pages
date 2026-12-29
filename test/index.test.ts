@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -61,7 +61,10 @@ test("many pages in parallel do not share their tabs", async () => {
 test("keeps the rules for wide screens, and fails after writing the other pages", async () => {
   const pages = getCriticalPages(folder, ["blog"]); // blog/post is not in the stats
   const url = `http://localhost:${server.port}`;
+  const log = spyOn(console, "error").mockImplementation(() => {}); // the failure is on purpose
   await expect(extractCriticalCSS(pages, folder, folder, stats, "en", url)).rejects.toThrow("1 page");
+  expect(log).toHaveBeenCalledTimes(1);
+  log.mockRestore();
   const critical = fs.readFileSync(path.join(folder, "home.critical.css"), "utf8");
   expect(critical).toContain(".wide{");
   expect(critical).toContain(".side{");
